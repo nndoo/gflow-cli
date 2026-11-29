@@ -164,6 +164,8 @@ PANEL_OPEN_BUTTON = (
 )
 #: A gate still waiting for an answer. Answered or abandoned ones keep `.read-only`.
 LIVE_GATE = "flow-permission-message:has(div[role='radio'].option-row:not(.read-only))"
+#: Every permission message, answered or not: part of the chat-settle signature.
+PERMISSION_MESSAGE = "flow-permission-message"
 #: Approve is the first `check` row; the second `check` is "Always approve".
 APPROVE_ROW = "div[role='radio'].option-row:not(.read-only):has(mat-icon:text-is('check'))"
 #: Reject is the only `close` row (#988, measured on en and ru, 2026-10-23).
@@ -203,6 +205,10 @@ PANE_S = 8.0
 RADIO_SETTLE_S = 3.0
 #: How long the agent panel gets to mount after its open button is clicked.
 PANEL_OPEN_S = 10.0
+#: How long chat history gets to stop rendering before the gate baseline is read.
+PANEL_SETTLE_S = 10.0
+#: How long the chat signature must stay unchanged to count as settled.
+PANEL_SETTLE_STABLE_S = 2.0
 
 #: For raises AFTER a submit: credits may already be spent, so FlowAgentUiError's default
 #: advice ("try a different Chrome profile") would send an agent to pay a second time.
@@ -1392,9 +1398,6 @@ class AgentOnlyComposer:
                     charged="no",
                 ) from exc
             log.info("migrated.agent_only.panel_opened")
-            # The panel mounts before its chat history finishes rendering; give
-            # the baseline gate count a settled panel to read.
-            await page.wait_for_timeout(1000)
             return
         raise FlowAgentUiError(
             detail=(
@@ -1409,6 +1412,47 @@ class AgentOnlyComposer:
             ),
             charged="no",
         )
+
+    async def _settled_gate_baseline(self, page: Page) -> int:
+        """Live-gate count after chat history stops rendering.
+
+        The panel can mount before its history finishes rendering (measured
+        2026-11-29: bubbles 0->4 after opening). A baseline read in that
+        window misses a history gate that renders a moment later, and the
+        run then mistakes that old gate for its own. Poll the chat signature
+        until it stays unchanged for ``PANEL_SETTLE_STABLE_S``; refuse
+        pre-submit when the history never settles, because no baseline read
+        then is trustworthy.
+        """
+        deadline = time.monotonic() + PANEL_SETTLE_S
+        previous: tuple[int, int, int] | None = None
+        stable_since = time.monotonic()
+        while True:
+            counts = (
+                await page.locator(LAST_REPLY).count(),
+                await page.locator(PERMISSION_MESSAGE).count(),
+                await page.locator(LIVE_GATE).count(),
+            )
+            now = time.monotonic()
+            if counts != previous:
+                previous = counts
+                stable_since = now
+            elif now - stable_since >= PANEL_SETTLE_STABLE_S:
+                return counts[2]
+            if now >= deadline:
+                raise FlowAgentUiError(
+                    detail=(
+                        "agent-only composer: the agent chat history did not settle "
+                        f"within {PANEL_SETTLE_S:g} s (bubbles/permissions/live gates "
+                        f"last read {counts}); nothing was submitted"
+                    ),
+                    remediation_hint=(
+                        "Re-open the Flow project and let the conversation panel "
+                        "finish loading, then re-run."
+                    ),
+                    charged="no",
+                )
+            await page.wait_for_timeout(int(POLL_S * 1000))
 
     async def generate(
         self,
@@ -1427,7 +1471,7 @@ class AgentOnlyComposer:
         ``read_listing`` returns the project's ``Zzl0ze`` payload (or ``None``); a video
         whose page names no uuid is looked up there (#1354)."""
         await self._ensure_agent_panel(page)
-        baseline_gates = await page.locator(LIVE_GATE).count()
+        baseline_gates = await self._settled_gate_baseline(page)
         if kind == "video":
             baseline, baseline_head = await self._video_baseline(page)
         else:

@@ -222,6 +222,11 @@ document.getElementById('open-panel').onclick = () => {
   const p = document.getElementById('panel');
   p.innerHTML = '<flow-agent-panel></flow-agent-panel>';
   p.firstChild.appendChild(document.getElementById('chat'));
+  if (S.lateStaleGate) setTimeout(() => {
+    document.getElementById('chat').insertAdjacentHTML('beforeend',
+      '<flow-chat-bubble>old prompt</flow-chat-bubble><flow-chat-bubble>old reply</flow-chat-bubble>');
+    gate();
+  }, S.lateHistoryDelay || 150);
 };
 setSubmit(false);
 if (S.preMedia) tile('image', 1);
@@ -248,6 +253,8 @@ def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aoc, "IDLE_S", 0.8)
     monkeypatch.setattr(aoc, "GATE_SETTLE_S", 2.0)
     monkeypatch.setattr(aoc, "PANEL_OPEN_S", 0.3)
+    monkeypatch.setattr(aoc, "PANEL_SETTLE_S", 3.0)
+    monkeypatch.setattr(aoc, "PANEL_SETTLE_STABLE_S", 1.5)
     monkeypatch.setattr(aoc, "LISTING_RETRY_S", 1.2)
 
 
@@ -310,6 +317,23 @@ async def test_a_closed_agent_panel_is_opened_before_the_submit(page: Page) -> N
     log = await _log(page)
     assert log["panelOpens"] == 1
     assert log["approvals"] == 1
+
+
+@pytest.mark.asyncio
+async def test_history_rendering_late_after_panel_open_is_baseline_not_our_gate(
+    page: Page,
+) -> None:
+    """History bubbles/gates can render after the panel mounts (2026-11-29)."""
+    await _load(page, kind="video", gates=1, lateStaleGate=True, lateHistoryDelay=1200)
+    media = await aoc.AgentOnlyComposer().generate(
+        page, "Make me a video", kind="video", count=1, budget_s=10
+    )
+    assert len(media) == 1 and "/video/" in media[0].src
+    log = await _log(page)
+    assert log["panelOpens"] == 1
+    assert log["approvals"] == 1
+    stale_rows = page.locator("flow-permission-message").first.locator(".option-row.read-only")
+    assert await stale_rows.count() == 0, "the late-rendered history gate was clicked"
 
 
 @pytest.mark.asyncio
