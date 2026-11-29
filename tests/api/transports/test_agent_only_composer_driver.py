@@ -706,6 +706,7 @@ async def test_a_listing_record_older_than_the_submit_is_not_this_run_1354(page:
     assert f"the listed record {OLD_CLIP} is unfinished or not this run's" in detail
     assert "pending seen: True" in detail
     assert "listing reads: " in detail
+    assert "newest tile kind: img" in detail
 
 
 @pytest.mark.asyncio
@@ -828,6 +829,52 @@ async def test_a_record_with_no_creation_time_is_not_this_run_1354() -> None:
     record[5][0] = None
     run = _run()
     assert await aoc.AgentOnlyComposer._listed_uuid(_HEAD, run, _listing(record)) is None  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_a_tokenless_tile_after_pending_reads_the_listing() -> None:
+    """Pending disappeared and the changed head has no /asb/ token: the listing is the
+    fallback identity source, keyed by a finished record created after the submit."""
+    read = _listing(
+        _listed("opaque-old", OLD_CLIP, created=time.time() - 3600),
+        _listed("opaque-100", NEW_CLIP, created=time.time()),
+    )
+    head = {"video": "", "img": "https://example.test/poster.jpg"}
+    run = _run()
+    got = await aoc.AgentOnlyComposer._listed_uuid(head, run, read)  # pyright: ignore[reportPrivateUsage]
+    assert got == NEW_CLIP
+    assert len(read.calls) == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_tokenless_tile_with_no_new_record_is_a_lost_generation() -> None:
+    read = _listing(_listed("opaque-old", OLD_CLIP, created=time.time() - 3600))
+    head = {"video": "", "img": "https://example.test/poster.jpg"}
+    run = _run()
+    got = await aoc.AgentOnlyComposer._listed_uuid(head, run, read)  # pyright: ignore[reportPrivateUsage]
+    assert got is None
+    assert "generation lost" in run.lookup
+
+
+@pytest.mark.asyncio
+async def test_ready_video_records_the_newest_tile_kind_and_lost_pending() -> None:
+    run = _run()
+    state = {
+        "finished": [{"video": "https://example.test/clip.mp4", "img": ""}],
+        "pending": 0,
+        "options": [],
+    }
+    got = await aoc.AgentOnlyComposer()._ready_video(  # pyright: ignore[reportPrivateUsage]
+        AsyncMock(),
+        state,
+        [],
+        "https://example.test/clip.mp4",
+        run,
+        None,
+    )
+    assert got is None
+    assert run.last_head_kind == "video"
+    assert "generation lost" in run.lookup
 
 
 @pytest.mark.asyncio

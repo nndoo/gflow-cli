@@ -27,7 +27,8 @@ Shape of a run:
    then mounts only on hover. When every URL on the page is ``/asb/`` (#1354), the uuid
    comes from the project's ``Zzl0ze`` listing: the record whose poster shares the new
    tile's ``/asb/`` token, finished, not on the page before this run's submit, and created
-   after it.
+   after it. A changed tokenless tile after pending disappears is named by exactly one
+   finished record created after submit; none is a lost generation.
 
 Every selector is structural (component tags, classes, ``mat-icon`` ligatures, roles).
 """
@@ -59,7 +60,7 @@ from gflow_cli.api.transports._mc_common import (
     PROMPT_MATCH_MARGIN_S,
 )
 from gflow_cli.api.transports._mc_submit_observe import read_project_listing
-from gflow_cli.api.transports.batchexecute import asb_token, generation_record_by_poster
+from gflow_cli.api.transports.batchexecute import asb_token, listed_media_id
 from gflow_cli.api.transports.migrated_composer import (
     ASPECT_LIGATURE,
     IMAGE_ASPECT_LIGATURE,
@@ -603,6 +604,10 @@ def _tile_key(tile: dict[str, str]) -> str:
     return tile["video"] or tile["img"]
 
 
+def _head_kind(head: dict[str, str] | None) -> str:
+    return "video" if head and head["video"] else "img" if head and head["img"] else "none"
+
+
 async def _click(target: Locator, what: str, timeout_ms: int = 4000) -> None:
     """A pre-submit click: a Playwright failure here is drift (exit 23), nothing was sent."""
     try:
@@ -967,7 +972,8 @@ class AgentOnlyComposer:
                     + (
                         f"; last poll: {run.lookup}; pending seen: {run.saw_pending}; "
                         f"in-flight seen: {run.saw_in_flight}; "
-                        f"listing reads: {run.listing_reads}"
+                        f"listing reads: {run.listing_reads}; "
+                        f"newest tile kind: {run.last_head_kind}"
                         if run.kind == "video"
                         else ""
                     )
@@ -1556,25 +1562,29 @@ class AgentOnlyComposer:
     ) -> TileMedia | None:
         """This run's finished clip, or None while it is not ready yet."""
         head = state["finished"][0] if state["finished"] else None
+        run.last_head_kind = _head_kind(head)
         # Nothing is still pending, the newest finished tile is not the one that was newest
         # before submit, and a uuid names THIS clip: from the page, or else from the listing
         # record checked in `_listed_uuid` (a re-render alone swaps a tile's cdn media for
         # /asb/, which changes the head without making a clip).
-        if not head:
-            run.lookup = "no finished video tile mounted"
-            return None
         if state["pending"]:
             run.lookup = "a clip is pending"
             return None
-        if _tile_key(head) == baseline_head:
-            run.lookup = "the newest finished tile is the one from before the submit"
+        if not head or _tile_key(head) == baseline_head:
+            run.lookup = (
+                "pending disappeared and no new finished tile appeared (generation lost)"
+                if run.saw_pending
+                else "no finished video tile mounted"
+                if not head
+                else "the newest finished tile is the one from before the submit"
+            )
             return None
         if named:
             uuid = _cdn_uuid(head["video"], "video") or named[-1]
         else:
             uuid = await self._listed_uuid(head, run, read_listing)
             # The read takes seconds: the tile hovered below must still be the one it named.
-            if uuid is not None and not await _head_carries(page, asb_token(head["img"])):
+            if uuid is not None and not await _head_matches(page, head):
                 run.lookup = "the newest tile changed during the listing read"
                 return None
         if uuid is None:
@@ -1590,20 +1600,16 @@ class AgentOnlyComposer:
     async def _listed_uuid(
         head: dict[str, str], run: _Run, read_listing: ListingReader | None
     ) -> str | None:
-        """The uuid of the listed record whose poster shares the tile's `/asb/` token (#1354).
+        """The uuid named by the project listing for this run's finished tile (#1354).
 
-        Only a finished record that was not on the page before the submit, and was created
-        after it, counts: an idle agent can re-render the OLD tile to `/asb/`, and its record
-        must not pass as this run's clip. The clock check is the second guard, not the first."""
+        Token pairing and the tokenless after-submit fallback live in `listed_media_id`;
+        only records absent before the submit count."""
         token = asb_token(head["img"])
-        if run.listed is not None and run.listed[0] == token:
+        cache_key = token or _tile_key(head) or "<tokenless>"
+        if run.listed is not None and run.listed[0] == cache_key:
             return run.listed[1]  # named already; only the hover player was not mounted yet
-        if read_listing is None or token is None:
-            run.lookup = (
-                "no listing reader"
-                if read_listing is None
-                else "the newest tile has no /asb/ token"
-            )
+        if read_listing is None:
+            run.lookup = "no listing reader"
             return None
         if token in run.seen_before:
             run.lookup = "the newest tile was on the page before the submit"
@@ -1617,33 +1623,24 @@ class AgentOnlyComposer:
         listing = await read_listing(budget)
         run.listing_reads += 1
         run.listing_after = time.monotonic() + LISTING_RETRY_S
-        found = (
-            None if listing is None else generation_record_by_poster(LISTING_RPC, listing, token)
-        )
-        if found is None:
-            run.lookup = "the listing " + (
-                "did not answer" if listing is None else "has no record for the newest tile"
-            )
+        if listing is None:
+            run.lookup = "the listing did not answer"
             log.info("migrated.agent_only.video_not_listed_yet")
             return None
-        record, created = found
-        if (
-            not record.is_done
-            or record.media_id.lower() in run.seen_before
-            or created is None
-            # Second guard; the clock margin matches the classic composer's prompt match.
-            or created < run.submitted_at - PROMPT_MATCH_MARGIN_S
-        ):
-            run.lookup = f"the listed record {record.media_id} is unfinished or not this run's"
-            log.info(
-                "migrated.agent_only.listed_video_not_ours",
-                media_id=record.media_id,
-                status=record.status,
-                created=created,
-            )
+        media_id, lookup = listed_media_id(
+            LISTING_RPC,
+            listing,
+            token,
+            submitted_at=run.submitted_at,
+            margin_s=PROMPT_MATCH_MARGIN_S,
+            seen_before=run.seen_before,
+        )
+        if media_id is None:
+            run.lookup = lookup
+            log.info("migrated.agent_only.video_not_listed_yet")
             return None
-        log.info("migrated.agent_only.video_named_by_listing", media_id=record.media_id)
-        run.listed = (token, record.media_id.lower())
+        log.info("migrated.agent_only.video_named_by_listing", media_id=media_id)
+        run.listed = (cache_key, media_id)
         return run.listed[1]
 
     async def _await_images(
@@ -1725,18 +1722,20 @@ class _Run:
     submit_landed: bool = False
     #: Monotonic time before which the project listing is not read again (#1354).
     listing_after: float = 0.0
-    #: (tile token, media id) the listing already named: kept while the hover player mounts.
+    #: (tile cache key, media id) the listing already named: kept while the hover player mounts.
     listed: tuple[str, str] | None = None
     #: Why the last poll did not return a video, and how often the listing was read: the
     #: timeout names both, so an exit 9 says where the run stopped (#1354).
     lookup: str = "nothing polled yet"
     listing_reads: int = 0
+    #: Media kind carried by the newest finished tile at the last poll: video, img, or none.
+    last_head_kind: str = "none"
 
 
-async def _head_carries(page: Page, token: str | None) -> bool:
-    """Whether the newest finished video tile still shows the `/asb/` ``token`` (#1354)."""
+async def _head_matches(page: Page, head: dict[str, str]) -> bool:
+    """Whether the newest finished video tile is still ``head`` after a listing read."""
     finished = (await page.evaluate(_VIDEO_JS))["finished"]
-    return bool(finished) and asb_token(finished[0]["img"]) == token
+    return bool(finished) and _tile_key(finished[0]) == _tile_key(head)
 
 
 async def _maybe_await(value: object) -> None:

@@ -370,16 +370,77 @@ def asb_token(url: str | None) -> str | None:
     return token if sep and token else None
 
 
+def generation_records(rpcid: str, payload: Any) -> list[tuple[GenerationRecord, int | None]]:
+    """Every (record, ``created``) generation record in a listing payload."""
+    found: list[tuple[GenerationRecord, int | None]] = []
+    for node in _walk_lists(payload):
+        if not _is_record(node):
+            continue
+        created = _at(node, 5, 0, 0)
+        record = generation_record(rpcid, node, workflow_id=node[0])
+        found.append((record, created if isinstance(created, int) else None))
+    return found
+
+
 def generation_record_by_poster(
     rpcid: str, payload: Any, token: str
 ) -> tuple[GenerationRecord, int | None] | None:
     """The (record, ``created``) whose poster carries ``token``, or ``None`` (#1354)."""
-    for node in _walk_lists(payload):
-        if _is_record(node) and asb_token(_url(_at(node, 5, 10))) == token:
-            created = _at(node, 5, 0, 0)
-            record = generation_record(rpcid, node, workflow_id=node[0])
-            return record, created if isinstance(created, int) else None
+    for record, created in generation_records(rpcid, payload):
+        if asb_token(record.poster_url) == token:
+            return record, created
     return None
+
+
+def listed_media_id(
+    rpcid: str,
+    payload: Any,
+    token: str | None,
+    *,
+    submitted_at: float,
+    margin_s: float,
+    seen_before: frozenset[str],
+) -> tuple[str | None, str]:
+    """This run's media id from a listing, or ``None`` plus the lookup diagnosis.
+
+    A token pairs by poster. Without one, exactly one finished record created after the
+    submit may pair; no such record after pending disappeared is a lost generation."""
+    if token is not None:
+        found = generation_record_by_poster(rpcid, payload, token)
+        if found is None:
+            return None, "the listing has no record for the newest tile"
+    else:
+        after_submit = [
+            (record, created)
+            for record, created in generation_records(rpcid, payload)
+            if created is not None
+            and created >= submitted_at - margin_s
+            and record.media_id.lower() not in seen_before
+            and asb_token(record.poster_url) not in seen_before
+        ]
+        finished = [(record, created) for record, created in after_submit if record.is_done]
+        if len(finished) > 1:
+            return None, (
+                "the listing has multiple finished records created after submit; "
+                "the tokenless tile cannot be paired"
+            )
+        if not finished:
+            return None, (
+                "the listing record created after submit is still unfinished"
+                if any(record.is_running for record, _ in after_submit)
+                else "pending disappeared and the listing has no finished record "
+                "created after submit (generation lost)"
+            )
+        found = finished[0]
+    record, created = found
+    if (
+        not record.is_done
+        or record.media_id.lower() in seen_before
+        or created is None
+        or created < submitted_at - margin_s
+    ):
+        return None, f"the listed record {record.media_id} is unfinished or not this run's"
+    return record.media_id.lower(), ""
 
 
 def image_records(rpcid: str, payload: Any) -> list[ImageGenerationRecord]:
