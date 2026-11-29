@@ -48,6 +48,7 @@ FIXTURE = r"""
 <flow-creative-agent-prompt-box>
   <flow-rich-text-editor><div class="ProseMirror" contenteditable="true"></div></flow-rich-text-editor>
   <span id="slot"></span>
+  <button class="open-conversation-button" id="open-panel"><mat-icon>right_panel_open</mat-icon></button>
   <button class="agent-action-button" id="tune"><mat-icon>tune</mat-icon></button>
 </flow-creative-agent-prompt-box>
 <div id="panel"></div>
@@ -56,7 +57,7 @@ const S = Object.assign({kind: 'image', gates: 0, produce: 1, delay: 120, idle: 
   staleGate: false, preMedia: false, dupe: false, posterOnly: false, submitNoLand: false},
   window.SCENARIO || {});
 window.log = {submitted: null, submitClicks: 0, approvals: 0, rejections: 0,
-  approvedTitles: [], saves: []};
+  approvedTitles: [], saves: [], panelOpens: 0};
 const state = {groups: [0, 1, 0, 0],
   models: {image: '\u{1F34C} Nano Banana 2', video: 'Omni 1.1 Flash'}, confirm: 0};
 const LIGS = [['crop_16_9', 'crop_landscape', 'crop_square', 'crop_portrait', 'crop_9_16'],
@@ -215,6 +216,13 @@ function renderPane() {
   };
 }
 document.getElementById('tune').onclick = renderPane;
+document.getElementById('open-panel').onclick = () => {
+  window.log.panelOpens++;
+  if (S.panelNeverOpens) return;
+  const p = document.getElementById('panel');
+  p.innerHTML = '<flow-agent-panel></flow-agent-panel>';
+  p.firstChild.appendChild(document.getElementById('chat'));
+};
 setSubmit(false);
 if (S.preMedia) tile('image', 1);
 if (S.rerenderOld || S.oldVideo) {
@@ -239,6 +247,7 @@ def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aoc, "SUBMIT_LAND_S", 0.3)
     monkeypatch.setattr(aoc, "IDLE_S", 0.8)
     monkeypatch.setattr(aoc, "GATE_SETTLE_S", 2.0)
+    monkeypatch.setattr(aoc, "PANEL_OPEN_S", 0.3)
     monkeypatch.setattr(aoc, "LISTING_RETRY_S", 1.2)
 
 
@@ -287,6 +296,33 @@ async def test_a_stale_gate_is_never_approved_and_our_own_gate_is(page: Page) ->
     assert log["submitted"] == "Make me a video"
     stale_rows = page.locator("flow-permission-message").first.locator(".option-row.read-only")
     assert await stale_rows.count() == 0, "the pre-existing gate was clicked"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_agent_panel_is_opened_before_the_submit(page: Page) -> None:
+    """Measured 2026-11-29: the prompt box can serve with no panel mounted."""
+    await _load(page, kind="video", gates=1)
+    assert await page.locator("flow-agent-panel").count() == 0
+    media = await aoc.AgentOnlyComposer().generate(
+        page, "Make me a video", kind="video", count=1, budget_s=10
+    )
+    assert len(media) == 1 and "/video/" in media[0].src
+    log = await _log(page)
+    assert log["panelOpens"] == 1
+    assert log["approvals"] == 1
+
+
+@pytest.mark.asyncio
+async def test_an_agent_panel_that_never_mounts_refuses_before_submitting(page: Page) -> None:
+    await _load(page, kind="video", gates=1, panelNeverOpens=True)
+    with pytest.raises(FlowAgentUiError, match="agent panel did not mount"):
+        await aoc.AgentOnlyComposer().generate(
+            page, "Make me a video", kind="video", count=1, budget_s=10
+        )
+    log = await _log(page)
+    assert log["panelOpens"] == 1
+    assert log["submitClicks"] == 0
+    assert log["submitted"] is None
 
 
 @pytest.mark.asyncio

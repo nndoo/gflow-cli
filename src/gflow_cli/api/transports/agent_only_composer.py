@@ -152,6 +152,16 @@ MENU_ITEM = (
 EDITOR = "div.ProseMirror"
 SUBMIT = "flow-generate-icon-button button"
 IN_FLIGHT = "flow-stop-icon-button"
+#: The chat surface that carries bubbles and credit gates. Measured 2026-11-29:
+#: some projects serve the prompt box with this panel closed, so a submit lands
+#: while every bubble/gate selector reads 0; the prompt box's own
+#: ``open-conversation-button`` (``right_panel_open``) mounts it.
+AGENT_PANEL = "flow-agent-panel"
+PANEL_OPEN_BUTTON = (
+    "flow-creative-agent-prompt-box button.open-conversation-button"
+    ":has(mat-icon:text-is('right_panel_open')), "
+    "button.open-conversation-button:has(mat-icon:text-is('right_panel_open'))"
+)
 #: A gate still waiting for an answer. Answered or abandoned ones keep `.read-only`.
 LIVE_GATE = "flow-permission-message:has(div[role='radio'].option-row:not(.read-only))"
 #: Approve is the first `check` row; the second `check` is "Always approve".
@@ -191,6 +201,8 @@ IMAGE_BUDGET_S = 240.0
 PANE_S = 8.0
 #: How long a clicked radio gets to report `aria-checked="true"`.
 RADIO_SETTLE_S = 3.0
+#: How long the agent panel gets to mount after its open button is clicked.
+PANEL_OPEN_S = 10.0
 
 #: For raises AFTER a submit: credits may already be spent, so FlowAgentUiError's default
 #: advice ("try a different Chrome profile") would send an agent to pay a second time.
@@ -1345,6 +1357,59 @@ class AgentOnlyComposer:
         except PlaywrightError:
             return None
 
+    async def _ensure_agent_panel(self, page: Page) -> None:
+        """Mount the chat panel before any submit can create a gate.
+
+        Measured 2026-11-29: azooldek/iranti196/nataviilma29 serve the prompt
+        box with ``flow-agent-panel`` absent. A submit still starts a turn and
+        Flow still asks for credit confirmation, but with no panel mounted the
+        bubble/gate selectors read 0 until Flow cancels the confirmation as
+        timed out. The prompt box's ``open-conversation-button`` mounts the
+        panel (panel 0->1, bubbles 0->4 on azooldek). Refuse pre-submit when
+        the panel cannot be mounted: submitting into an unreadable panel can
+        only time out.
+        """
+        if await page.locator(AGENT_PANEL).count():
+            return
+        button = page.locator(PANEL_OPEN_BUTTON).first
+        if await button.count():
+            await _click(button, "the agent panel open button", timeout_ms=5000)
+            try:
+                await page.locator(AGENT_PANEL).first.wait_for(
+                    state="attached", timeout=int(PANEL_OPEN_S * 1000)
+                )
+            except PlaywrightError as exc:
+                raise FlowAgentUiError(
+                    detail=(
+                        "agent-only composer: the agent panel did not mount after "
+                        f"clicking its open button ({PANEL_OPEN_BUTTON}); nothing was submitted"
+                    ),
+                    remediation_hint=(
+                        "Open the conversation panel in the Flow project, then re-run. "
+                        "Submitting while the panel is closed cannot read the credit "
+                        "confirmation."
+                    ),
+                    charged="no",
+                ) from exc
+            log.info("migrated.agent_only.panel_opened")
+            # The panel mounts before its chat history finishes rendering; give
+            # the baseline gate count a settled panel to read.
+            await page.wait_for_timeout(1000)
+            return
+        raise FlowAgentUiError(
+            detail=(
+                f"agent-only composer: the agent panel ({AGENT_PANEL}) is not mounted "
+                f"and no panel open button ({PANEL_OPEN_BUTTON}) is present; "
+                "nothing was submitted"
+            ),
+            remediation_hint=(
+                "Open the conversation panel in the Flow project, then re-run. "
+                "Submitting while the panel is closed cannot read the credit "
+                "confirmation."
+            ),
+            charged="no",
+        )
+
     async def generate(
         self,
         page: Page,
@@ -1361,6 +1426,7 @@ class AgentOnlyComposer:
 
         ``read_listing`` returns the project's ``Zzl0ze`` payload (or ``None``); a video
         whose page names no uuid is looked up there (#1354)."""
+        await self._ensure_agent_panel(page)
         baseline_gates = await page.locator(LIVE_GATE).count()
         if kind == "video":
             baseline, baseline_head = await self._video_baseline(page)
