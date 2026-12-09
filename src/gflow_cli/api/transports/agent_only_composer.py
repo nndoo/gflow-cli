@@ -210,6 +210,13 @@ PANEL_OPEN_S = 10.0
 PANEL_SETTLE_S = 10.0
 #: How long the chat signature must stay unchanged to count as settled.
 PANEL_SETTLE_STABLE_S = 2.0
+#: How long an over-count of pending video tiles must persist before it is
+#: treated as a real over-queue. Measured 2026-12-09 (factory): the gate
+#: quoted 1 video / 10 credits and the balance fell by exactly 10, yet the
+#: global pending-tile count read 23 and 26 on two accounts — historical
+#: tiles re-rendering as pending placeholders, not 23 billed generations.
+#: Aborting on the first such read abandons a clip that was generating.
+PENDING_OVERCOUNT_GRACE_S = 20.0
 
 #: For raises AFTER a submit: credits may already be spent, so FlowAgentUiError's default
 #: advice ("try a different Chrome profile") would send an agent to pay a second time.
@@ -1506,6 +1513,7 @@ class AgentOnlyComposer:
     ) -> list[TileMedia]:
         started = False
         peak_pending = 0
+        over_since: float | None = None
         idle_since: float | None = None
         while True:
             if await self._gate_turn(page, run):
@@ -1517,17 +1525,32 @@ class AgentOnlyComposer:
             run.saw_pending = run.saw_pending or bool(state["pending"])
             in_flight = bool(await page.locator(IN_FLIGHT).count())
             run.saw_in_flight = run.saw_in_flight or in_flight
-            if peak_pending > count:
+            if state["pending"] > count:
                 # One gate can cover several clips (its title names the count), so the
-                # one-approval rule alone does not stop an over-billed run.
-                raise FlowAgentUiError(
-                    detail=(
-                        f"agent-only composer: {peak_pending} videos were queued where "
-                        f"{count} was requested. Last reply: {await self._last_reply(page)}"
-                    ),
-                    retryable=False,
-                    remediation_hint=_AFTER_SUBMIT_HINT,
-                )
+                # one-approval rule alone does not stop an over-billed run. But the
+                # pending count is global to the project grid: a re-render can show
+                # historical tiles as pending placeholders for a few seconds
+                # (2026-12-09: 23/26 read where the gate quoted 1 video / 10 credits
+                # and exactly 10 were charged). Only a sustained over-count is a
+                # real over-queue; a transient one must not abandon the clip.
+                if over_since is None:
+                    over_since = time.monotonic()
+                    log.warning(
+                        "migrated.agent_only.pending_overcount",
+                        pending=state["pending"],
+                        count=count,
+                    )
+                elif time.monotonic() - over_since >= PENDING_OVERCOUNT_GRACE_S:
+                    raise FlowAgentUiError(
+                        detail=(
+                            f"agent-only composer: {peak_pending} videos were queued where "
+                            f"{count} was requested. Last reply: {await self._last_reply(page)}"
+                        ),
+                        retryable=False,
+                        remediation_hint=_AFTER_SUBMIT_HINT,
+                    )
+            else:
+                over_since = None
             if named and not started and on_first_media is not None:
                 started = True
                 await _maybe_await(on_first_media(named[0]))

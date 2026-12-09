@@ -105,6 +105,19 @@ function videoTile(n) {
   if (S.optionFirst) { setTimeout(() => document.getElementById('grid').prepend(t), S.delay); }
   else document.getElementById('grid').prepend(t);
   setTimeout(() => { t.innerHTML = '<flow-pending-tile><div class="loading-percentage">40%</div></flow-pending-tile>'; }, S.delay);
+  if (S.transientPending) {
+    // 2026-12-09 factory: historical tiles re-rendered as pending placeholders
+    // after the gate approved 1 video; the global pending count read 23/26
+    // while exactly 10 credits were charged. They clear within seconds.
+    const ghosts = [];
+    for (let i = 0; i < 5; i++) {
+      const g = document.createElement('flow-video-tile');
+      g.innerHTML = '<flow-pending-tile class="queued"><div class="header-leading queued">Queued</div></flow-pending-tile>';
+      document.getElementById('grid').appendChild(g);
+      ghosts.push(g);
+    }
+    setTimeout(() => ghosts.forEach(g => g.remove()), S.delay * 1.5);
+  }
   if (S.posterOnly) return;
   setTimeout(() => {
     // #1354 (reported 2026-11-19): the chat option's poster is opaque `/asb/` too.
@@ -256,6 +269,7 @@ def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aoc, "PANEL_SETTLE_S", 3.0)
     monkeypatch.setattr(aoc, "PANEL_SETTLE_STABLE_S", 1.5)
     monkeypatch.setattr(aoc, "LISTING_RETRY_S", 1.2)
+    monkeypatch.setattr(aoc, "PENDING_OVERCOUNT_GRACE_S", 0.3)
 
 
 async def _load(page: Page, **scenario: Any) -> None:
@@ -595,10 +609,23 @@ def _assert_not_retried(exc: FlowAgentUiError) -> None:
 @pytest.mark.asyncio
 async def test_two_clips_queued_for_one_is_a_typed_failure(page: Page) -> None:
     """Review: one gate can cover several clips, so one approval did not bound the spend."""
-    await _load(page, kind="video", gates=1, produce=2)
+    await _load(page, kind="video", gates=1, produce=2, posterOnly=True)
     with pytest.raises(FlowAgentUiError, match="2 videos were queued") as exc:
         await aoc.AgentOnlyComposer().generate(page, "x", kind="video", count=1, budget_s=10)
     _assert_not_retried(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_transient_pending_placeholders_do_not_abandon_the_clip(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-09: pending count read 23/26 where the gate quoted 1 video and
+    exactly 10 credits were charged — historical tiles re-rendering as pending
+    placeholders. A transient over-count must not abort the generating clip."""
+    monkeypatch.setattr(aoc, "PENDING_OVERCOUNT_GRACE_S", 2.0)
+    await _load(page, kind="video", gates=1, produce=1, transientPending=True, delay=400)
+    (media,) = await aoc.AgentOnlyComposer().generate(page, "x", kind="video", count=1, budget_s=10)
+    assert media.uuid == "00000000-0000-4000-8000-000000000100"
 
 
 @pytest.mark.asyncio
