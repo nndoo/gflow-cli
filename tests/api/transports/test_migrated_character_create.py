@@ -13,6 +13,13 @@ from gflow_cli.api.transports.migrated_character import ProjectRead
 from gflow_cli.errors import UiSelectorDriftError
 
 
+def test_done_selector_matches_live_header_dom() -> None:
+    # Live DOM 2026-12-10: no flow-character-header element exists; the
+    # done button lives in div.header-right. The old scoped selector
+    # matched nothing and every create/edit timed out after autosave.
+    assert mcc.DONE_SELECTOR == ".header-right button.flow-button-secondary"
+
+
 class _Locator:
     def __init__(self, page: _Page, selector: str) -> None:
         self._page = page

@@ -59,9 +59,11 @@ VOICE_ITEM_SELECTOR = "button.asset-item[role='option']"
 VOICE_SEARCH_SELECTOR = "input.search-input"
 VOICE_PERFORMANCE_SELECTOR = "textarea.performance-input"
 VOICE_ADD_SELECTOR = "button.detail-add-to-prompt-btn"
-#: Header done/save control (measured on the create page; editor screenshot
-#: shows the same top-right position).
-DONE_SELECTOR = "flow-character-header button.flow-button-secondary"
+#: Header done/save control. Live DOM 2026-12-10: there is no
+#: ``flow-character-header`` element — the done button is the
+#: ``flow-button-secondary`` inside ``div.header-right``. Scoping to the
+#: nonexistent element made every create/edit time out after autosave.
+DONE_SELECTOR = ".header-right button.flow-button-secondary"
 
 _TIMEOUT_MS = 30_000
 
