@@ -155,6 +155,36 @@ def _verify(
         raise _drift("character personality did not read back as written")
 
 
+async def _read_back_verified(
+    page: Page,
+    project_id: str,
+    *,
+    match_name: str | None = None,
+    match_id: str | None = None,
+    name: str | None,
+    voice: str | None,
+    personality: str | None,
+) -> Character | None:
+    """Poll read-back until the save lands (live 2026-12-10: the entity
+    read back under its new name seconds after the first read missed it,
+    so a single immediate read reports a false drift)."""
+    for attempt in range(10):
+        read = await read_project(page, project_id)
+        for character in read.characters:
+            if match_name is not None and character.display_name != match_name:
+                continue
+            if match_id is not None and character.entity_id != match_id:
+                continue
+            try:
+                _verify(character, name=name, voice=voice, personality=personality)
+            except UiSelectorDriftError:
+                break
+            return character
+        if attempt < 9:
+            await page.wait_for_timeout(3000)
+    return None
+
+
 async def create_character_from_image(
     page: Page,
     project_id: str,
@@ -196,17 +226,22 @@ async def create_character_from_image(
         voice_performance=voice_performance,
     )
 
-    read = await read_project(page, project_id)
-    for character in read.characters:
-        if character.display_name == name:
-            _verify(character, name=name, voice=voice, personality=personality)
-            log.info(
-                "character.create_upload_verified",
-                project_id=project_id,
-                entity_id=character.entity_id,
-                name=name,
-            )
-            return character
+    character = await _read_back_verified(
+        page,
+        project_id,
+        match_name=name,
+        name=name,
+        voice=voice,
+        personality=personality,
+    )
+    if character is not None:
+        log.info(
+            "character.create_upload_verified",
+            project_id=project_id,
+            entity_id=character.entity_id,
+            name=name,
+        )
+        return character
     raise _drift(
         f"uploaded character did not read back under name {name!r}; "
         "an untitled entity may remain in the project"
@@ -237,16 +272,21 @@ async def edit_character(
         personality=personality,
         voice_performance=voice_performance,
     )
-    read = await read_project(page, project_id)
-    for character in read.characters:
-        if character.entity_id == entity_id:
-            _verify(character, name=name, voice=voice, personality=personality)
-            log.info(
-                "character.edit_verified",
-                project_id=project_id,
-                entity_id=entity_id,
-            )
-            return character
+    character = await _read_back_verified(
+        page,
+        project_id,
+        match_id=entity_id,
+        name=name,
+        voice=voice,
+        personality=personality,
+    )
+    if character is not None:
+        log.info(
+            "character.edit_verified",
+            project_id=project_id,
+            entity_id=entity_id,
+        )
+        return character
     raise _drift(f"edited character {entity_id!r} did not read back")
 
 

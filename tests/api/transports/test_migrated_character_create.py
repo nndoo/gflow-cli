@@ -176,6 +176,33 @@ async def test_upload_create_unverified_name_raises(
         )
 
 
+async def test_upload_create_polls_read_back_until_name_lands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Live 2026-12-10: first read-back missed the new name, a later list
+    # showed it — a single immediate read is a false drift.
+    image = tmp_path / "face.png"
+    image.write_bytes(b"x")
+    page = _Page()
+    reads = {"n": 0}
+
+    async def fake_read(_page: Any, _project_id: str) -> ProjectRead:
+        reads["n"] += 1
+        if reads["n"] < 3:
+            return ProjectRead(characters=(_char("Karakter tanpa judul"),), voices=())
+        return ProjectRead(characters=(_char(),), voices=())
+
+    monkeypatch.setattr(mcc, "read_project", fake_read)
+    result = await mcc.create_character_from_image(
+        page,  # type: ignore[arg-type]
+        "proj-1",
+        name="mbak_asri",
+        image_path=image,
+    )
+    assert result.entity_id == "ent-1"
+    assert reads["n"] == 3
+
+
 async def test_edit_existing_character(monkeypatch: pytest.MonkeyPatch) -> None:
     page = _Page()
 
