@@ -662,3 +662,70 @@ def test_create_format_prompt_flag_forwarded(tmp_path: Path) -> None:
     code, format_prompt = _invoke_with_format_flag(tmp_path, flag=True)
     assert code == 0
     assert format_prompt is True
+
+
+def test_create_face_image_upload_path(tmp_path: Path) -> None:
+    """--face-image reaches the saga as face_image with no face prompt."""
+    image = tmp_path / "face.jpg"
+    image.write_bytes(b"x")
+    result = _make_result()
+    mock_settings = MagicMock()
+    mock_settings.headless = True
+    mock_client_cm = MagicMock()
+    mock_client_cm.__aenter__ = AsyncMock(return_value=AsyncMock())
+    mock_client_cm.__aexit__ = AsyncMock(return_value=False)
+    with (
+        patch(_GET_SETTINGS, return_value=mock_settings),
+        patch(_RESOLVE_PROFILE, return_value="default"),
+        patch(_MAKE_PROVIDER_DIR, return_value=tmp_path / "profiles" / "default"),
+        patch(_CLIENT, return_value=mock_client_cm),
+        patch(_RECORDER_OPEN, return_value=MagicMock()),
+        patch(_SAGA, new=AsyncMock(return_value=result)) as mock_saga,
+    ):
+        cli_result = CliRunner().invoke(
+            character,
+            [
+                "create",
+                "--project",
+                "proj-1",
+                "--name",
+                "mbak_asri",
+                "--face-image",
+                str(image),
+            ],
+            catch_exceptions=False,
+        )
+    assert cli_result.exit_code == 0, cli_result.output
+    assert mock_saga.call_args.kwargs["face"] is None
+    assert mock_saga.call_args.kwargs["face_image"] == image
+
+
+def test_create_face_prompt_and_image_are_exclusive(tmp_path: Path) -> None:
+    image = tmp_path / "face.jpg"
+    image.write_bytes(b"x")
+    cli_result = CliRunner().invoke(
+        character,
+        [
+            "create",
+            "--project",
+            "proj-1",
+            "--name",
+            "x",
+            "--face-prompt",
+            "p",
+            "--face-image",
+            str(image),
+        ],
+    )
+    assert cli_result.exit_code != 0
+    assert "exactly one" in cli_result.output
+
+
+def test_create_face_image_rejects_other_extensions(tmp_path: Path) -> None:
+    image = tmp_path / "face.webp"
+    image.write_bytes(b"x")
+    cli_result = CliRunner().invoke(
+        character,
+        ["create", "--project", "proj-1", "--name", "x", "--face-image", str(image)],
+    )
+    assert cli_result.exit_code != 0

@@ -70,6 +70,38 @@ class CharacterSurface(MediaEditSurface):
         logger.debug("character.entity_created", project_id=project_id, entity_id=entity_id)
         return str(entity_id)
 
+    async def create_character_from_image(
+        self,
+        project_id: str,
+        *,
+        name: str,
+        image_path: AnyPath,
+        voice: str | None = None,
+        personality: str | None = None,
+    ) -> Character:
+        """Create a character by uploading a reference image on flow.google.com.
+
+        The labs ``createEntity`` route is retired on that host; the create
+        page's Upload control mints the entity at zero credit. See
+        ``transports/migrated_character_create.py``.
+        """
+        from pathlib import Path  # noqa: PLC0415
+
+        from gflow_cli.api.transports import migrated_character_create  # noqa: PLC0415
+
+        page = await self._checkout_page()
+        try:
+            return await migrated_character_create.create_character_from_image(
+                page,
+                project_id,
+                name=name,
+                image_path=Path(str(image_path)),
+                voice=voice,
+                personality=personality,
+            )
+        finally:
+            self._checkin_page(page)
+
     async def _read_migrated_project(self, project_id: str) -> ProjectRead:
         from gflow_cli.api.transports import migrated_character  # noqa: PLC0415
 

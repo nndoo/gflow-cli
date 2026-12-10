@@ -1,0 +1,150 @@
+"""Create a Character on flow.google.com by uploading a reference image.
+
+The labs ``flow.createEntity`` route is retired on this host (401/404), and the
+create page's describe box mints through a generate (``C4BZMd``). The page also
+carries a standalone Upload control, measured live 2026-12-10: clicking it opens
+a file chooser directly (no rights dialog), and choosing a file mints the
+entity and lands in the editor ("Karakter tanpa judul" / untitled) at zero
+credit. This driver takes exactly that path and never touches the describe
+box, the generate arrow, or the body-mode control.
+
+Selectors are structural (custom-element + ligature), never display text, per
+the locale-invariance rule. The one text match is the voice name, a proper
+name that is not localised — the same exception the model picker uses.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import structlog
+
+from gflow_cli.api.transports.migrated_character import read_project
+from gflow_cli.errors import UiSelectorDriftError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from playwright.async_api import Page
+
+    from gflow_cli.api.character import Character
+
+log = structlog.get_logger(__name__)
+
+CREATE_URL = "https://flow.google.com/project/{project_id}/character"
+
+#: Footer Upload control on the create page (measured 2026-12-10). Its sibling
+#: "add from project" carries the ``add`` ligature, so ``upload`` discriminates.
+UPLOAD_SELECTOR = (
+    "flow-create-character-footer "
+    "button.create-character-footer-mode-button:has(mat-icon:text-is('upload'))"
+)
+#: Editor fields (spike 2026-09-06, screenshot 2026-12-10).
+NAME_INPUT_SELECTOR = "input.name-input"
+NAME_EDIT_SELECTOR = "button:has(mat-icon:text-is('edit'))"
+PERSONALITY_SELECTOR = "textarea.personality-textarea"
+#: The voice button sits immediately before the personality textarea in the
+#: editor's left column; it carries no measured ligature, so anchor on DOM
+#: order relative to the textarea instead of its translated label.
+VOICE_BUTTON_SELECTOR = (
+    "xpath=//textarea[contains(@class,'personality-textarea')]/preceding::button[1]"
+)
+VOICE_ITEM_SELECTOR = "[role='menuitem'], [role='option']"
+#: Header done/save control (measured on the create page; editor screenshot
+#: shows the same top-right position).
+DONE_SELECTOR = "flow-character-header button.flow-button-secondary"
+
+_TIMEOUT_MS = 30_000
+
+
+def _drift(what: str) -> UiSelectorDriftError:
+    return UiSelectorDriftError(
+        detail=f"migrated character create: {what} (host=migrated)",
+    )
+
+
+async def _pick_voice(page: Page, voice: str) -> None:
+    await page.locator(VOICE_BUTTON_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+    items = page.locator(VOICE_ITEM_SELECTOR)
+    await items.first.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    for index in range(await items.count()):
+        text = (await items.nth(index).inner_text()).strip()
+        if text == voice or text.startswith(f"{voice} ") or text.startswith(f"{voice}\n"):
+            await items.nth(index).click(timeout=_TIMEOUT_MS)
+            return
+    raise _drift(f"voice picker rendered no {voice!r} entry")
+
+
+async def create_character_from_image(
+    page: Page,
+    project_id: str,
+    *,
+    name: str,
+    image_path: Path,
+    voice: str | None = None,
+    personality: str | None = None,
+) -> Character:
+    """Upload *image_path* as a new character, name it, and verify by read-back.
+
+    Zero credit: no describe, no generate. The entity is minted by the upload
+    itself, so a failure after ``set_files`` leaves an untitled character in
+    the project — the read-back check at the end is what proves the name (and
+    therefore the save) actually landed.
+    """
+    await page.goto(
+        CREATE_URL.format(project_id=project_id),
+        wait_until="domcontentloaded",
+        timeout=45_000,
+    )
+    upload = page.locator(UPLOAD_SELECTOR).first
+    await upload.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    async with page.expect_file_chooser(timeout=_TIMEOUT_MS) as chooser_info:
+        await upload.click(timeout=_TIMEOUT_MS)
+    chooser = await chooser_info.value
+    await chooser.set_files(str(image_path))
+    log.info("character.create_upload_submitted", project_id=project_id, name=name)
+
+    # Editor render is the upload-accepted signal.
+    await page.locator(PERSONALITY_SELECTOR).first.wait_for(state="visible", timeout=_TIMEOUT_MS)
+
+    name_input = page.locator(NAME_INPUT_SELECTOR).first
+    if not await page.locator(NAME_INPUT_SELECTOR).count():
+        await page.locator(NAME_EDIT_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+        await name_input.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    await name_input.fill(name)
+    await name_input.press("Enter")
+
+    if personality:
+        await page.locator(PERSONALITY_SELECTOR).first.fill(personality)
+    if voice:
+        await _pick_voice(page, voice)
+
+    await page.locator(DONE_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+
+    read = await read_project(page, project_id)
+    for character in read.characters:
+        if character.display_name == name:
+            log.info(
+                "character.create_upload_verified",
+                project_id=project_id,
+                entity_id=character.entity_id,
+                name=name,
+            )
+            return character
+    raise _drift(
+        f"uploaded character did not read back under name {name!r}; "
+        "an untitled entity may remain in the project"
+    )
+
+
+__all__ = [
+    "CREATE_URL",
+    "DONE_SELECTOR",
+    "NAME_EDIT_SELECTOR",
+    "NAME_INPUT_SELECTOR",
+    "PERSONALITY_SELECTOR",
+    "UPLOAD_SELECTOR",
+    "VOICE_BUTTON_SELECTOR",
+    "VOICE_ITEM_SELECTOR",
+    "create_character_from_image",
+]

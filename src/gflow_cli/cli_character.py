@@ -77,7 +77,21 @@ def character() -> None:
 @character.command("create")
 @click.option("--project", "project_id", required=True, help="Flow project id.")
 @click.option("--name", required=True, help="Display name for the new character.")
-@click.option("--face-prompt", required=True, help="Prompt for the face reference image.")
+@click.option(
+    "--face-prompt",
+    default=None,
+    help="Prompt for the face reference image. Exactly one of --face-prompt / --face-image.",
+)
+@click.option(
+    "--face-image",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Upload this image (png/jpg/jpeg) as the reference instead of generating "
+        "one. Zero credit; drives the flow.google.com create page Upload control, "
+        "where the labs createEntity route is retired."
+    ),
+)
 @click.option(
     "--body-prompt",
     default=None,
@@ -127,7 +141,8 @@ def character() -> None:
 def create(
     project_id: str,
     name: str,
-    face_prompt: str,
+    face_prompt: str | None,
+    face_image: Path | None,
     body_prompt: str | None,
     voice: str | None,
     personality: str | None,
@@ -144,6 +159,17 @@ def create(
     patches the entity.  Uses the persist-before-spend saga so a crashed run
     is recoverable.
     """
+    if (face_prompt is None) == (face_image is None):
+        raise click.UsageError("Provide exactly one of --face-prompt or --face-image.")
+    if face_image is not None:
+        if face_image.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+            raise click.BadParameter(
+                "face image must be png, jpg, or jpeg", param_hint="--face-image"
+            )
+        if body_prompt is not None or format_prompt:
+            raise click.UsageError(
+                "--body-prompt / --format-prompt apply to generation, not --face-image."
+            )
     voice = _normalize_voice(voice)
     profile_name = _resolve_profile(profile)
     pdir = _make_provider_dir(profile_name)
@@ -156,6 +182,7 @@ def create(
             project_id=project_id,
             name=name,
             face_prompt=face_prompt,
+            face_image=face_image,
             body_prompt=body_prompt,
             voice=voice,
             personality=personality,
@@ -179,8 +206,9 @@ async def _run_create(
     headless: bool,
     project_id: str,
     name: str,
-    face_prompt: str,
-    body_prompt: str | None,
+    face_prompt: str | None,
+    face_image: Path | None = None,
+    body_prompt: str | None = None,
     voice: str | None,
     personality: str | None,
     model: str,
@@ -190,10 +218,10 @@ async def _run_create(
     as_json: bool = False,
     settings: object,
 ) -> None:
-    face = CharacterImageRequest(
-        prompt=face_prompt,
-        model=model,
-        image_reference_index=0,
+    face = (
+        CharacterImageRequest(prompt=face_prompt, model=model, image_reference_index=0)
+        if face_prompt is not None
+        else None
     )
     body: CharacterImageRequest | None = None
     if body_prompt is not None:
@@ -214,6 +242,7 @@ async def _run_create(
                 project_id=project_id,
                 name=name,
                 face=face,
+                face_image=face_image,
                 body=body,
                 voice=voice,
                 personality=personality,

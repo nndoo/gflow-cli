@@ -73,7 +73,8 @@ async def character_create(
     profile_dir: Path,
     project_id: str,
     name: str,
-    face: CharacterImageRequest,
+    face: CharacterImageRequest | None = None,
+    face_image: Path | None = None,
     body: CharacterImageRequest | None = None,
     voice: str | None = None,
     personality: str | None = None,
@@ -118,6 +119,50 @@ async def character_create(
     -------
     CharacterCreateResult
     """
+    if face_image is not None:
+        # Upload path (flow.google.com): the upload mints the entity at zero
+        # credit, so there is no spend to persist before. Record the outcome
+        # once the driver has verified the entity by read-back.
+        character = await client.create_character_from_image(  # type: ignore[attr-defined]
+            project_id,
+            name=name,
+            image_path=face_image,
+            voice=voice,
+            personality=personality,
+        )
+        row_id = recorder.record_character_started(
+            profile_name=profile_name,
+            profile_dir=profile_dir,
+            project_id=project_id,
+            entity_id=character.entity_id,
+            name=name,
+        )
+        recorder.record_character_completed(
+            row_id=row_id,
+            workflow_ids=list(character.workflow_ids),
+            primary_media_ids=(
+                [character.thumbnail_media_id] if character.thumbnail_media_id else []
+            ),
+            voice=voice,
+            personality=personality,
+            image_paths=[str(face_image)],
+        )
+        log.info("character_create.upload_completed", entity_id=character.entity_id, name=name)
+        return CharacterCreateResult(
+            entity_id=character.entity_id,
+            project_id=project_id,
+            workflow_ids=tuple(character.workflow_ids),
+            primary_media_ids=(
+                (character.thumbnail_media_id,) if character.thumbnail_media_id else ()
+            ),
+            name=name,
+            voice=voice,
+            image_paths=(str(face_image),),
+        )
+    if face is None:
+        msg = "character_create requires face or face_image"
+        raise ValueError(msg)
+
     repo = recorder.repository
 
     # ------------------------------------------------------------------
