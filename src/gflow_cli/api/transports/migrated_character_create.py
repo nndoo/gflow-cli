@@ -64,6 +64,9 @@ VOICE_ADD_SELECTOR = "button.detail-add-to-prompt-btn"
 #: ``flow-button-secondary`` inside ``div.header-right``. Scoping to the
 #: nonexistent element made every create/edit time out after autosave.
 DONE_SELECTOR = ".header-right button.flow-button-secondary"
+#: Bonus-points promo dialog (live DOM 2026-12-10, azooldek): overlays the
+#: create page and intercepts the Upload click until dismissed.
+PROMO_CLOSE_SELECTOR = "flow-g1-promo-dialog button.close-button"
 
 _TIMEOUT_MS = 30_000
 
@@ -72,6 +75,17 @@ def _drift(what: str) -> UiSelectorDriftError:
     return UiSelectorDriftError(
         detail=f"migrated character create: {what} (host=migrated)",
     )
+
+
+async def _dismiss_promo(page: Page) -> None:
+    """Close the bonus-points promo dialog when it overlays the page."""
+    close = page.locator(PROMO_CLOSE_SELECTOR).first
+    if await page.locator(PROMO_CLOSE_SELECTOR).count():
+        try:
+            await close.click(timeout=5000)
+            await close.wait_for(state="hidden", timeout=5000)
+        except Exception:  # noqa: BLE001 - promo is best-effort dismissal
+            log.warning("character.promo_dismiss_failed")
 
 
 async def _pick_voice(page: Page, voice: str, voice_performance: str | None = None) -> None:
@@ -209,6 +223,7 @@ async def create_character_from_image(
     )
     upload = page.locator(UPLOAD_SELECTOR).first
     await upload.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    await _dismiss_promo(page)
     async with page.expect_file_chooser(timeout=_TIMEOUT_MS) as chooser_info:
         await upload.click(timeout=_TIMEOUT_MS)
     chooser = await chooser_info.value
@@ -265,6 +280,7 @@ async def edit_character(
         timeout=45_000,
     )
     await page.locator(PERSONALITY_SELECTOR).first.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    await _dismiss_promo(page)
     await _fill_editor(
         page,
         name=name,
@@ -297,6 +313,7 @@ __all__ = [
     "NAME_EDIT_SELECTOR",
     "NAME_INPUT_SELECTOR",
     "PERSONALITY_SELECTOR",
+    "PROMO_CLOSE_SELECTOR",
     "UPLOAD_SELECTOR",
     "VOICE_ADD_SELECTOR",
     "VOICE_BUTTON_SELECTOR",
