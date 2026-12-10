@@ -146,6 +146,11 @@ _MCP_EXEMPT: dict[str, str] = {
         "deciding is worker-enqueue vs inline (#481) and whether it should honour "
         "GFLOW_MCP_NO_SPEND"
     ),
+    "character edit": (
+        "GAP #691 — same unported character-mutation surface as character "
+        "create; the editor driver is inline UI work whose MCP shape "
+        "(worker-enqueue vs inline, #481) is undecided"
+    ),
     "character rm": (
         "irreversible deletion of a user-owned Flow entity — deliberately CLI-only, "
         "same rule as `data prune`/`data errors prune`. The CLI gates it behind a "

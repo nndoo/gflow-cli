@@ -78,6 +78,7 @@ class CharacterSurface(MediaEditSurface):
         image_path: AnyPath,
         voice: str | None = None,
         personality: str | None = None,
+        voice_performance: str | None = None,
     ) -> Character:
         """Create a character by uploading a reference image on flow.google.com.
 
@@ -98,6 +99,34 @@ class CharacterSurface(MediaEditSurface):
                 image_path=Path(str(image_path)),
                 voice=voice,
                 personality=personality,
+                voice_performance=voice_performance,
+            )
+        finally:
+            self._checkin_page(page)
+
+    async def edit_character(
+        self,
+        project_id: str,
+        entity_id: str,
+        *,
+        name: str | None = None,
+        voice: str | None = None,
+        personality: str | None = None,
+        voice_performance: str | None = None,
+    ) -> Character:
+        """Complete an existing character in the flow.google.com editor."""
+        from gflow_cli.api.transports import migrated_character_create  # noqa: PLC0415
+
+        page = await self._checkout_page()
+        try:
+            return await migrated_character_create.edit_character(
+                page,
+                project_id,
+                entity_id,
+                name=name,
+                voice=voice,
+                personality=personality,
+                voice_performance=voice_performance,
             )
         finally:
             self._checkin_page(page)

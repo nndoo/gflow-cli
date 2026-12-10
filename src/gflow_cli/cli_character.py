@@ -109,6 +109,11 @@ def character() -> None:
 )
 @click.option("--personality", default=None, help="Personality notes for the character.")
 @click.option(
+    "--voice-performance",
+    default=None,
+    help="Voice performance direction for the picker (upload path only).",
+)
+@click.option(
     "--model",
     type=click.Choice(["nano2", "nanopro"], case_sensitive=False),
     default="nano2",
@@ -146,6 +151,7 @@ def create(
     body_prompt: str | None,
     voice: str | None,
     personality: str | None,
+    voice_performance: str | None,
     model: str,
     format_prompt: bool,
     profile: str | None,
@@ -170,6 +176,8 @@ def create(
             raise click.UsageError(
                 "--body-prompt / --format-prompt apply to generation, not --face-image."
             )
+    elif voice_performance is not None:
+        raise click.UsageError("--voice-performance applies to --face-image, not generation.")
     voice = _normalize_voice(voice)
     profile_name = _resolve_profile(profile)
     pdir = _make_provider_dir(profile_name)
@@ -186,6 +194,7 @@ def create(
             body_prompt=body_prompt,
             voice=voice,
             personality=personality,
+            voice_performance=voice_performance,
             model=model,
             format_prompt=format_prompt,
             locale=locale,
@@ -214,6 +223,7 @@ async def _run_create(
     model: str,
     format_prompt: bool,
     locale: str | None,
+    voice_performance: str | None = None,
     output_format: str = "table",
     as_json: bool = False,
     settings: object,
@@ -246,6 +256,7 @@ async def _run_create(
                 body=body,
                 voice=voice,
                 personality=personality,
+                voice_performance=voice_performance,
                 locale=locale,
                 format_prompt=format_prompt,
             )
@@ -278,6 +289,100 @@ async def _run_create(
         for slot, path in enumerate(result.image_paths):
             label = slot_labels[slot] if slot < len(slot_labels) else f"slot{slot}"
             console.print(f"  {label}: {path if path is not None else '(not saved)'}")
+
+
+# ---------------------------------------------------------------------------
+# edit
+# ---------------------------------------------------------------------------
+
+
+@spends_credits(False)
+@character.command("edit")
+@click.option("--project", "project_id", required=True, help="Flow project id.")
+@click.option("--id", "entity_id", required=True, help="Character entity id to complete.")
+@click.option("--name", default=None, help="New display name.")
+@click.option(
+    "--voice",
+    default=None,
+    help="Preset voice name (e.g. Callirrhoe); case-insensitive.",
+)
+@click.option("--personality", default=None, help="Personality notes for the character.")
+@click.option(
+    "--voice-performance",
+    default=None,
+    help="Voice performance direction for the picker.",
+)
+@output_format_option()
+@click.option("--profile", default=None, help="Profile name (overrides default).")
+def edit(
+    project_id: str,
+    entity_id: str,
+    name: str | None,
+    voice: str | None,
+    personality: str | None,
+    voice_performance: str | None,
+    output_format: str,
+    as_json: bool,
+    profile: str | None,
+) -> None:
+    """Complete an existing character (name/voice/personality) in its editor.
+
+    Drives the flow.google.com character editor; never mints a new entity
+    and spends no credit.
+    """
+    if name is None and voice is None and personality is None:
+        raise click.UsageError("Provide at least one of --name / --voice / --personality.")
+    voice = _normalize_voice(voice)
+    profile_name = _resolve_profile(profile)
+    pdir = _make_provider_dir(profile_name)
+    settings = get_settings()
+    run_with_handlers(
+        lambda: _run_edit(
+            profile_dir=pdir,
+            headless=settings.headless,
+            project_id=project_id,
+            entity_id=entity_id,
+            name=name,
+            voice=voice,
+            personality=personality,
+            voice_performance=voice_performance,
+            output_format=output_format,
+            as_json=as_json,
+        ),
+        cli_command="character edit",
+        as_json=as_json,
+        output_format=output_format,
+    )
+
+
+async def _run_edit(
+    *,
+    profile_dir: Path,
+    headless: bool,
+    project_id: str,
+    entity_id: str,
+    name: str | None,
+    voice: str | None,
+    personality: str | None,
+    voice_performance: str | None,
+    output_format: str = "table",
+    as_json: bool = False,
+) -> None:
+    async with FlowApiClient(profile_dir=profile_dir, headless=headless) as client:
+        char = await client.edit_character(
+            project_id,
+            entity_id,
+            name=name,
+            voice=voice,
+            personality=personality,
+            voice_performance=voice_performance,
+        )
+    if output_format == "json":
+        json_output.emit({"status": "ok", "character": _char_to_dict(char)})
+    elif output_format == "id":
+        click.echo(char.entity_id)
+    else:
+        _render_character_detail(char)
 
 
 # ---------------------------------------------------------------------------

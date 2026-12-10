@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 CREATE_URL = "https://flow.google.com/project/{project_id}/character"
+EDIT_URL = "https://flow.google.com/project/{project_id}/character/{entity_id}"
 
 #: Footer Upload control on the create page (measured 2026-12-10). Its sibling
 #: "add from project" carries the ``add`` ligature, so ``upload`` discriminates.
@@ -49,7 +50,15 @@ PERSONALITY_SELECTOR = "textarea.personality-textarea"
 VOICE_BUTTON_SELECTOR = (
     "xpath=//textarea[contains(@class,'personality-textarea')]/preceding::button[1]"
 )
-VOICE_ITEM_SELECTOR = "[role='menuitem'], [role='option']"
+#: Voice picker dialog (measured live 2026-12-10): a virtual-scroll asset
+#: list whose entries are ``button.asset-item[role=option]`` with inner text
+#: "voice_selection\\n<Name>\\n<description>" — the ligature line is why a
+#: startswith(name) match missed every voice. Clicking an entry only
+#: previews it; the add button below commits it to the character.
+VOICE_ITEM_SELECTOR = "button.asset-item[role='option']"
+VOICE_SEARCH_SELECTOR = "input.search-input"
+VOICE_PERFORMANCE_SELECTOR = "textarea.performance-input"
+VOICE_ADD_SELECTOR = "button.detail-add-to-prompt-btn"
 #: Header done/save control (measured on the create page; editor screenshot
 #: shows the same top-right position).
 DONE_SELECTOR = "flow-character-header button.flow-button-secondary"
@@ -63,16 +72,85 @@ def _drift(what: str) -> UiSelectorDriftError:
     )
 
 
-async def _pick_voice(page: Page, voice: str) -> None:
+async def _pick_voice(page: Page, voice: str, voice_performance: str | None = None) -> None:
     await page.locator(VOICE_BUTTON_SELECTOR).first.click(timeout=_TIMEOUT_MS)
     items = page.locator(VOICE_ITEM_SELECTOR)
     await items.first.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    # The list is virtual-scrolled (only ~15 of 30 voices in the DOM), so
+    # filter by name through the dialog search box before scanning.
+    search = page.locator(VOICE_SEARCH_SELECTOR).first
+    if await page.locator(VOICE_SEARCH_SELECTOR).count():
+        await search.fill(voice)
+        await page.wait_for_timeout(800)
+    seen: list[str] = []
     for index in range(await items.count()):
-        text = (await items.nth(index).inner_text()).strip()
-        if text == voice or text.startswith(f"{voice} ") or text.startswith(f"{voice}\n"):
+        lines = [
+            line.strip()
+            for line in (await items.nth(index).inner_text()).splitlines()
+            if line.strip()
+        ]
+        seen.extend(lines)
+        if voice in lines:
             await items.nth(index).click(timeout=_TIMEOUT_MS)
-            return
-    raise _drift(f"voice picker rendered no {voice!r} entry")
+            break
+    else:
+        raise _drift(f"voice picker rendered no {voice!r} entry; saw {sorted(set(seen))[:20]}")
+    if voice_performance:
+        await page.locator(VOICE_PERFORMANCE_SELECTOR).first.fill(voice_performance)
+    # Selecting an entry only previews it; this button commits the voice.
+    await page.locator(VOICE_ADD_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+    await page.locator(VOICE_ADD_SELECTOR).first.wait_for(state="hidden", timeout=_TIMEOUT_MS)
+
+
+async def _fill_editor(
+    page: Page,
+    *,
+    name: str | None = None,
+    voice: str | None = None,
+    personality: str | None = None,
+    voice_performance: str | None = None,
+) -> None:
+    """Fill the character editor and click done.
+
+    Personality is written before the voice picker opens, and a voice
+    failure still clicks done before re-raising — a picker miss must not
+    discard the name/personality already typed.
+    """
+    if name is not None:
+        name_input = page.locator(NAME_INPUT_SELECTOR).first
+        if not await page.locator(NAME_INPUT_SELECTOR).count():
+            await page.locator(NAME_EDIT_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+            await name_input.wait_for(state="visible", timeout=_TIMEOUT_MS)
+        await name_input.fill(name)
+        await name_input.press("Enter")
+    if personality:
+        await page.locator(PERSONALITY_SELECTOR).first.fill(personality)
+    if voice:
+        try:
+            await _pick_voice(page, voice, voice_performance)
+        except Exception:
+            try:
+                await page.locator(DONE_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+            except Exception:  # noqa: BLE001 - preserve the voice failure
+                log.warning("character.editor_done_after_voice_failure_failed")
+            raise
+    await page.locator(DONE_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+    await page.wait_for_timeout(1500)
+
+
+def _verify(
+    character: Character,
+    *,
+    name: str | None,
+    voice: str | None,
+    personality: str | None,
+) -> None:
+    if name is not None and character.display_name != name:
+        raise _drift(f"character read back as {character.display_name!r}, expected {name!r}")
+    if voice is not None and character.voice != voice:
+        raise _drift(f"character voice read back as {character.voice!r}, expected {voice!r}")
+    if personality is not None and character.personality != personality:
+        raise _drift("character personality did not read back as written")
 
 
 async def create_character_from_image(
@@ -83,6 +161,7 @@ async def create_character_from_image(
     image_path: Path,
     voice: str | None = None,
     personality: str | None = None,
+    voice_performance: str | None = None,
 ) -> Character:
     """Upload *image_path* as a new character, name it, and verify by read-back.
 
@@ -107,23 +186,18 @@ async def create_character_from_image(
     # Editor render is the upload-accepted signal.
     await page.locator(PERSONALITY_SELECTOR).first.wait_for(state="visible", timeout=_TIMEOUT_MS)
 
-    name_input = page.locator(NAME_INPUT_SELECTOR).first
-    if not await page.locator(NAME_INPUT_SELECTOR).count():
-        await page.locator(NAME_EDIT_SELECTOR).first.click(timeout=_TIMEOUT_MS)
-        await name_input.wait_for(state="visible", timeout=_TIMEOUT_MS)
-    await name_input.fill(name)
-    await name_input.press("Enter")
-
-    if personality:
-        await page.locator(PERSONALITY_SELECTOR).first.fill(personality)
-    if voice:
-        await _pick_voice(page, voice)
-
-    await page.locator(DONE_SELECTOR).first.click(timeout=_TIMEOUT_MS)
+    await _fill_editor(
+        page,
+        name=name,
+        voice=voice,
+        personality=personality,
+        voice_performance=voice_performance,
+    )
 
     read = await read_project(page, project_id)
     for character in read.characters:
         if character.display_name == name:
+            _verify(character, name=name, voice=voice, personality=personality)
             log.info(
                 "character.create_upload_verified",
                 project_id=project_id,
@@ -137,14 +211,56 @@ async def create_character_from_image(
     )
 
 
+async def edit_character(
+    page: Page,
+    project_id: str,
+    entity_id: str,
+    *,
+    name: str | None = None,
+    voice: str | None = None,
+    personality: str | None = None,
+    voice_performance: str | None = None,
+) -> Character:
+    """Complete an existing character in its editor; never mints a new one."""
+    await page.goto(
+        EDIT_URL.format(project_id=project_id, entity_id=entity_id),
+        wait_until="domcontentloaded",
+        timeout=45_000,
+    )
+    await page.locator(PERSONALITY_SELECTOR).first.wait_for(state="visible", timeout=_TIMEOUT_MS)
+    await _fill_editor(
+        page,
+        name=name,
+        voice=voice,
+        personality=personality,
+        voice_performance=voice_performance,
+    )
+    read = await read_project(page, project_id)
+    for character in read.characters:
+        if character.entity_id == entity_id:
+            _verify(character, name=name, voice=voice, personality=personality)
+            log.info(
+                "character.edit_verified",
+                project_id=project_id,
+                entity_id=entity_id,
+            )
+            return character
+    raise _drift(f"edited character {entity_id!r} did not read back")
+
+
 __all__ = [
     "CREATE_URL",
     "DONE_SELECTOR",
+    "EDIT_URL",
     "NAME_EDIT_SELECTOR",
     "NAME_INPUT_SELECTOR",
     "PERSONALITY_SELECTOR",
     "UPLOAD_SELECTOR",
+    "VOICE_ADD_SELECTOR",
     "VOICE_BUTTON_SELECTOR",
     "VOICE_ITEM_SELECTOR",
+    "VOICE_PERFORMANCE_SELECTOR",
+    "VOICE_SEARCH_SELECTOR",
     "create_character_from_image",
+    "edit_character",
 ]

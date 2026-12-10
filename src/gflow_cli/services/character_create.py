@@ -78,6 +78,7 @@ async def character_create(
     body: CharacterImageRequest | None = None,
     voice: str | None = None,
     personality: str | None = None,
+    voice_performance: str | None = None,
     locale: str | None = None,
     format_prompt: bool = False,
 ) -> CharacterCreateResult:
@@ -129,6 +130,7 @@ async def character_create(
             image_path=face_image,
             voice=voice,
             personality=personality,
+            voice_performance=voice_performance,
         )
         row_id = recorder.record_character_started(
             profile_name=profile_name,

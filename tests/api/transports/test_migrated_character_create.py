@@ -76,11 +76,18 @@ class _Page:
     def __init__(self) -> None:
         self.events: list[Any] = []
         self.counts: dict[str, int] = {mcc.NAME_INPUT_SELECTOR: 0, mcc.VOICE_ITEM_SELECTOR: 2}
-        self.texts = {f"{mcc.VOICE_ITEM_SELECTOR}[1]": "Callirrhoe"}
+        # Measured live: entry text carries the ligature line first.
+        self.texts = {
+            f"{mcc.VOICE_ITEM_SELECTOR}[0]": "voice_selection\nAchernar\nFemale, soft",
+            f"{mcc.VOICE_ITEM_SELECTOR}[1]": "voice_selection\nCallirrhoe\nFemale, easy-going",
+        }
         self.url = "about:blank"
 
     def locator(self, selector: str) -> _Locator:
         return _Locator(self, selector)
+
+    async def wait_for_timeout(self, _ms: int) -> None:
+        return None
 
     async def goto(self, url: str, **_kw: Any) -> None:
         self.url = url
@@ -121,6 +128,7 @@ async def test_upload_create_fills_editor_and_verifies(
         image_path=image,
         voice="Callirrhoe",
         personality="ramah",
+        voice_performance="hangat santai",
     )
     assert result.entity_id == "ent-1"
     assert ("goto", "https://flow.google.com/project/proj-1/character") in page.events
@@ -128,8 +136,15 @@ async def test_upload_create_fills_editor_and_verifies(
     assert ("set_files", str(image)) in page.events
     assert ("fill", mcc.NAME_INPUT_SELECTOR, "mbak_asri") in page.events
     assert ("fill", mcc.PERSONALITY_SELECTOR, "ramah") in page.events
+    assert ("fill", mcc.VOICE_SEARCH_SELECTOR, "Callirrhoe") in page.events
     assert ("click", f"{mcc.VOICE_ITEM_SELECTOR}[1]") in page.events
+    assert ("fill", mcc.VOICE_PERFORMANCE_SELECTOR, "hangat santai") in page.events
+    assert ("click", mcc.VOICE_ADD_SELECTOR) in page.events
     assert ("click", mcc.DONE_SELECTOR) in page.events
+    # Personality is written before the voice picker opens.
+    assert page.events.index(("fill", mcc.PERSONALITY_SELECTOR, "ramah")) < page.events.index(
+        ("click", mcc.VOICE_BUTTON_SELECTOR)
+    )
     # The describe box / generate arrow are never touched.
     assert not any("arrow_forward" in str(e) or "ProseMirror" in str(e) for e in page.events)
 
@@ -152,3 +167,42 @@ async def test_upload_create_unverified_name_raises(
             name="mbak_asri",
             image_path=image,
         )
+
+
+async def test_edit_existing_character(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _Page()
+
+    async def fake_read(_page: Any, project_id: str) -> ProjectRead:
+        return ProjectRead(characters=(_char(),), voices=())
+
+    monkeypatch.setattr(mcc, "read_project", fake_read)
+    result = await mcc.edit_character(
+        page,  # type: ignore[arg-type]
+        "proj-1",
+        "ent-1",
+        voice="Callirrhoe",
+        personality="ramah",
+    )
+    assert result.entity_id == "ent-1"
+    assert ("goto", "https://flow.google.com/project/proj-1/character/ent-1") in page.events
+    assert ("click", mcc.UPLOAD_SELECTOR) not in page.events
+
+
+async def test_voice_failure_still_clicks_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _Page()
+    page.texts = {f"{mcc.VOICE_ITEM_SELECTOR}[0]": "voice_selection\nAchernar\nFemale"}
+
+    async def fake_read(_page: Any, project_id: str) -> ProjectRead:
+        return ProjectRead(characters=(_char(),), voices=())
+
+    monkeypatch.setattr(mcc, "read_project", fake_read)
+    with pytest.raises(UiSelectorDriftError):
+        await mcc.edit_character(
+            page,  # type: ignore[arg-type]
+            "proj-1",
+            "ent-1",
+            voice="Callirrhoe",
+            personality="ramah",
+        )
+    assert ("fill", mcc.PERSONALITY_SELECTOR, "ramah") in page.events
+    assert ("click", mcc.DONE_SELECTOR) in page.events
