@@ -52,6 +52,10 @@ from gflow_cli.api.transports._mc_common import (
     _OPTION_TITLES_JS,  # pyright: ignore[reportPrivateUsage]
     ARROW_SETTLE_MS,
     ARROW_STEP_MS,
+    COOKIE_BAR,
+    COOKIE_BAR_ACCEPT,
+    COOKIE_BAR_REJECT,
+    DIALOG_CLOSE,
     FRAME_SEARCH_ATTEMPTS,
     FRAME_SEARCH_RETRY_PAUSE_S,
     LISTING_READ_BUDGET_S,
@@ -101,6 +105,11 @@ Section = Literal["image", "video"]
 Confirm = Literal["account", "always", "never"]
 
 PANE = ":is(flow-unified-settings-view, flow-settings-view)"
+#: Bonus-points promo dialog (live DOM 2026-12-10): overlays the project page
+#: and intercepts clicks until dismissed. The classic composer dismisses
+#: dialogs before its first click; the agent-only arm did not, so the Agent
+#: settings click expired under the overlay (2026-12-11, two profiles).
+PROMO_CLOSE = "flow-g1-promo-dialog button.close-button"
 SETTINGS_BUTTON = (
     "flow-agent-panel button:has(mat-icon:text-is('settings_2')), "
     "flow-creative-agent-prompt-box button:has(mat-icon:text-is('settings_2')), "
@@ -615,6 +624,38 @@ def _head_kind(head: dict[str, str] | None) -> str:
     return "video" if head and head["video"] else "img" if head and head["img"] else "none"
 
 
+async def _dismiss_blocking_overlays(page: Page) -> None:
+    """Clear promo/dialog/cookie overlays before the first click, best-effort.
+
+    Mirrors the classic composer's pre-click dismissal: an overlay left up
+    intercepts the Agent settings click and it expires as selector drift
+    even though the button is present (2026-12-11). A dismissal failure is
+    never the error itself — the click that follows reports what blocked it.
+    """
+    for selector in (PROMO_CLOSE, DIALOG_CLOSE):
+        try:
+            close = page.locator(selector).first
+            if await page.locator(selector).count() and await close.is_visible():
+                await close.click(timeout=3000)
+                await close.wait_for(state="hidden", timeout=3000)
+                log.info("migrated.agent_only.overlay_dismissed", selector=selector)
+        except Exception as exc:  # noqa: BLE001 - best-effort dismissal
+            log.warning(
+                "migrated.agent_only.overlay_not_dismissed",
+                selector=selector,
+                error=str(exc)[:200],
+            )
+    try:
+        bar = page.locator(COOKIE_BAR).first
+        if await bar.is_visible():
+            reject = bar.locator(COOKIE_BAR_REJECT)
+            button = reject if await reject.count() else bar.locator(COOKIE_BAR_ACCEPT)
+            await button.first.click(timeout=3000)
+            await bar.wait_for(state="hidden", timeout=3000)
+    except Exception as exc:  # noqa: BLE001 - best-effort dismissal
+        log.warning("migrated.agent_only.cookie_bar_not_dismissed", error=str(exc)[:200])
+
+
 async def _click(target: Locator, what: str, timeout_ms: int = 4000) -> None:
     """A pre-submit click: a Playwright failure here is drift (exit 23), nothing was sent."""
     try:
@@ -632,11 +673,24 @@ class AgentOnlyComposer:
         pane = page.locator(PANE)
         if await pane.count() and await pane.first.is_visible():
             return
-        button = page.locator(SETTINGS_BUTTON).last
-        if not await button.count():
+        await _dismiss_blocking_overlays(page)
+        buttons = page.locator(SETTINGS_BUTTON)
+        total = await buttons.count()
+        if not total:
             raise UiSelectorDriftError(
                 detail=f"agent-only composer: Agent settings button ({SETTINGS_BUTTON}) missing"
             )
+        # The selector union can match hidden duplicates; `.last` blindly
+        # picked one and the click expired. Take the first visible match.
+        button = buttons.last
+        for index in range(total):
+            candidate = buttons.nth(index)
+            try:
+                if await candidate.is_visible():
+                    button = candidate
+                    break
+            except Exception:  # noqa: BLE001 - unreadable candidate, try the next
+                continue
         await _click(button, "the Agent settings button", timeout_ms=5000)
         try:
             await pane.first.wait_for(state="visible", timeout=int(PANE_S * 1000))

@@ -1937,9 +1937,32 @@ async def test_a_missing_editor_or_submit_is_drift_before_anything_is_sent(
 @pytest.mark.asyncio
 async def test_a_pane_click_that_times_out_is_drift() -> None:
     page = _clicks_time_out()
-    page.locator.return_value.count = AsyncMock(side_effect=[0, 1])
+    # pane, promo close, dialog close, settings buttons
+    page.locator.return_value.count = AsyncMock(side_effect=[0, 0, 0, 1])
+    # cookie bar absent, settings button visible
+    page.locator.return_value.is_visible = AsyncMock(side_effect=[False, True])
     with pytest.raises(UiSelectorDriftError):
         await aoc.AgentOnlyComposer()._open_pane(page)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_open_pane_dismisses_promo_overlay_before_settings_click() -> None:
+    """2026-12-11: the bonus-points promo overlay intercepted the Agent
+    settings click on two profiles; it must be closed first."""
+    page = MagicMock()
+    loc = MagicMock()
+    loc.first = loc.last = loc
+    loc.nth.return_value = loc
+    loc.locator.return_value = loc
+    # pane absent, promo present, dialog absent, one settings button
+    loc.count = AsyncMock(side_effect=[0, 1, 0, 1])
+    loc.is_visible = AsyncMock(side_effect=[True, False, True])
+    loc.click = AsyncMock()
+    loc.wait_for = AsyncMock()
+    page.locator.return_value = loc
+    await aoc.AgentOnlyComposer()._open_pane(page)  # pyright: ignore[reportPrivateUsage]
+    # promo close click, then the settings button click
+    assert loc.click.await_count == 2
 
 
 # --- image size and orientation -------------------------------------------------------------
