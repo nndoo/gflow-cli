@@ -680,17 +680,33 @@ class AgentOnlyComposer:
             raise UiSelectorDriftError(
                 detail=f"agent-only composer: Agent settings button ({SETTINGS_BUTTON}) missing"
             )
-        # The selector union can match hidden duplicates; `.last` blindly
-        # picked one and the click expired. Take the first visible match.
+        # Two visible settings_2 buttons exist (measured 2026-12-11): the
+        # project header's tile-view settings and the agent panel's. DOM
+        # order puts the header first, so first-visible opens the wrong
+        # menu; `.last` was right only by accident. Prefer the candidate
+        # inside the agent panel / prompt box, else the last visible one.
         button = buttons.last
+        visible: list[Locator] = []
         for index in range(total):
             candidate = buttons.nth(index)
             try:
                 if await candidate.is_visible():
-                    button = candidate
-                    break
+                    visible.append(candidate)
             except Exception:  # noqa: BLE001 - unreadable candidate, try the next
                 continue
+        for candidate in visible:
+            try:
+                scoped = await candidate.evaluate(
+                    "e => !!e.closest('flow-agent-panel, flow-creative-agent-prompt-box')"
+                )
+            except Exception:  # noqa: BLE001 - unreadable candidate, try the next
+                scoped = False
+            if scoped:
+                button = candidate
+                break
+        else:
+            if visible:
+                button = visible[-1]
         await _click(button, "the Agent settings button", timeout_ms=5000)
         try:
             await pane.first.wait_for(state="visible", timeout=int(PANE_S * 1000))
